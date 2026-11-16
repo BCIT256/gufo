@@ -554,15 +554,31 @@ void Session::Moe(const DeviceLayer& l, std::uint32_t n) {
   Project(l.router, xn_, router_, n);
   fn::RouterTopK(router_, c.num_experts, ids_, route_weights_, n, c.num_experts,
                  c.num_experts_used, stream_);
-  if (DecodeDots(n)) {
+  // Decode rows read gate and up in one launch from one quantized input,
+  // which also applies SwiGLU. Each dot keeps the order the separate
+  // launches used, so the bits do not change.
+  const bool fused = DecodeDots(n) &&
+                     l.ffn_gate_exps.type == l.ffn_up_exps.type &&
+                     l.ffn_gate_exps.type != GgmlType::kF32;
+  if (fused) {
+    if (qfn_mmq_moe_gated_vec(
+            static_cast<int>(l.ffn_gate_exps.type), l.ffn_gate_exps.data,
+            l.ffn_up_exps.data, xn_, ids_, expert_gate_,
+            static_cast<int>(l.ffn_gate_exps.rows),
+            static_cast<int>(l.ffn_gate_exps.cols), static_cast<int>(n),
+            static_cast<int>(l.ffn_gate_exps.experts),
+            static_cast<int>(c.num_experts_used), stream_) != 0)
+      throw std::runtime_error("fused expert gate failed");
+  } else if (DecodeDots(n)) {
     Quantized(l.ffn_gate_exps, xn_, ids_, expert_gate_, n, c.num_experts_used);
     Quantized(l.ffn_up_exps, xn_, ids_, expert_up_, n, c.num_experts_used);
   } else {
     MoeRaw(l.ffn_gate_exps, xn_, ids_, expert_gate_, n, c.num_experts_used);
     MoeRaw(l.ffn_up_exps, xn_, ids_, expert_up_, n, c.num_experts_used);
   }
-  fn::Swiglu(expert_gate_, expert_up_,
-             std::size_t(n) * c.num_experts_used * c.expert_ff, stream_);
+  if (!fused)
+    fn::Swiglu(expert_gate_, expert_up_,
+               std::size_t(n) * c.num_experts_used * c.expert_ff, stream_);
   if (DecodeDots(n)) {
     Quantized(l.ffn_down_exps, expert_gate_, ids_, expert_down_,
               n * c.num_experts_used, 1);
