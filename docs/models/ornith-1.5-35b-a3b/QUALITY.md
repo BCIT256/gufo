@@ -822,3 +822,36 @@ carry the variation described above.
 
 Not covered: state built by thousands of decode steps compared with llama.cpp,
 the server's cached path at depth, sampled drafting, and more than one session.
+
+## Snapshot copies off the request path
+
+Staged snapshots are copied to the host in the background and their device
+buffers are recycled. Payload bytes and state do not change.
+
+1. `ornith15.gpu_snapshot` stages, exports and byte-compares an image against
+   `SaveSnapshot` on every history and cut point, so each stage after the first
+   runs in a recycled buffer that held another history. `ornith15` GPU suites
+   13/13 on the oracle; held-out `gpu_decode` and `gpu_mtp` 2/2 with no skips;
+   host PR suite 101/101; format 853 files.
+2. Tool-turn loop at 16.3K to 17K tokens (BENCHMARKS.md): greedy replies and
+   draft counts identical to `aa9d6b43` on 10 of 10 turns with the disk cache
+   and with the RAM cache; seeded sampling at temperature 0.6 identical on 10
+   of 10 turns with the disk cache, twice. After a restart on the same disk
+   cache both builds restore 16,223 of 16,896 tokens and give the same reply.
+3. Seeded sampling, the 77 jobs of the trailing-draft rule, GPU otherwise idle.
+   Background copy alone: 77 of 77 identical to `aa9d6b43`. With the recycled
+   buffer: 75 of 77. Of the two that differ, `write_merge` seed 1009 is the
+   baseline departing from the output it gave in five earlier runs while the
+   candidate matches it, and seed 1020 is the candidate departing while the
+   baseline matches. Three reruns of both jobs and a same-binary control were
+   identical. Scores are 55/55 and 29/33 on both builds in every run, which is
+   the rule's fallback when the baseline is not reproducible.
+4. Upstream `long-context`, `cache` and `cache-growth`: all 12 cases pass on
+   both builds with identical text, tool arguments and token counts. The runner
+   marks both runs failed for the two harness reasons recorded under the
+   trailing draft, with the same stored checkpoints (2,447, 2,828, 6,278) on
+   both. No timing qualification was issued.
+
+Item 3 extends the previous finding on reproducibility: a seeded reply changed
+on 2 of 154 requests while no second GPU job was running. Both servers were
+resident and requests alternated. The cause is still not found.

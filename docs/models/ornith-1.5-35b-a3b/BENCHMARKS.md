@@ -1121,3 +1121,35 @@ The fused build was faster on 35 of 36 prompt cycles. First token is unchanged.
 261 and 2,052 tokens: step 24.97, 25.06 to 24.54, 24.05 and 26.15, 25.97 to
 25.50, 25.62; two-token verification at 2,052 tokens 30.81, 30.96 to 29.98,
 30.19.
+
+## First token on cached turns at depth
+
+2026-11-16, gfx1151, ROCm 10.1.0, AC power, `balanced` platform profile, GPU
+otherwise idle. One production server per run, context 32,768, default drafting
+and lookup. A 16,230-token base prompt of real session text, then nine turns
+that each append the server's own 40-token reply and a short user message, so
+40 tokens are prefilled per turn at 16,310 to 16,950 prompt tokens. Greedy,
+thinking off, streamed. Median of the nine cached turns from the server's own
+phase timings, ms. Baseline is `aa9d6b43`; replies were identical across the
+three builds in both modes.
+
+| Cache | Build | First token | Prefill phase | Snapshot time in it | Longest gap between tokens | Decode, 40 tokens |
+| --- | --- | --- | --- | --- | --- | --- |
+| Disk | Baseline | 515 | 401 | 180 | 203 | 843 |
+| Disk | Background copy | 306 | 296 | 68 | 98 | 858 |
+| Disk | Background copy and recycled buffer | 268 | 258 | 1.2 | 81 | 857 |
+| RAM | Baseline | 353 | 345 | 157 | 212 | 859 |
+| RAM | Background copy | 253 | 244 | 52 | 99 | 861 |
+| RAM | Background copy and recycled buffer | 204 | 195 | 1.0 | 85 | 869 |
+
+With the disk cache the baseline also waits about 105 ms between the two
+prefill chunks (33 and 7 tokens), outside the prefill phase; that wait is gone.
+The disk mode still prefills in two chunks and the RAM mode in one, which is
+the remaining 60 ms between them. Decode time per turn is one run each; the
+host copy now overlaps the first decode rounds.
+
+`artifacts/tool-turn/stage_probe.hip` (not kept in the tree), median of six: a
+fresh `hipMalloc` of 448 MB takes 15.7 ms and the device copy that fills it
+4.7 to 5.2 ms; at 100 MB, 3.4 and 1.1 to 1.6 ms.
+
+Not measured: Pi sessions, other depths, more than one session.

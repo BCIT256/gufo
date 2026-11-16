@@ -1231,3 +1231,25 @@ the 510 products inside the layers. Removing 40 products and 40 SwiGLU launches
 predicted about 0.9 ms per step. The bench step fell by 0.4 to 0.7 ms and
 production decode gained 1.0 to 2.4%, so regrouping recovers roughly half of
 what that fit predicts.
+
+## Snapshot copies off the request path
+
+Retained. On a cached turn the server stages three images of the session: the
+reused frontier, the end of the new message, and the prompt end. Staging froze
+the state on the device, but the request then waited for each image's copy to
+the host before it went on, and that copy grows by 20,480 bytes per token (448
+MB at 17K tokens, 105 to 130 ms). Two of the waits came before the first token
+and one right after it.
+
+1. `Snapshot` now returns a cache entry that copies the frozen image to the
+   host on its own thread, as the in-pass checkpoint already did. Readers of
+   the payload wait for the copy; the request does not.
+2. Staging itself cost about 34 ms per image at this depth, nearly all of it
+   the fresh device allocation. One released image buffer is kept, rounded up
+   to 64 MB, and reused by the next stage. The cost is that buffer staying
+   allocated while the server is idle: about 450 MB at 17K tokens and up to
+   about 770 MB at a full 32K context.
+
+Timings are in BENCHMARKS.md and the checks in QUALITY.md. Left: the disk mode
+stops prefill at the message boundary and so runs two chunks where the RAM mode
+runs one, about 60 ms at this depth.

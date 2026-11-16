@@ -52,7 +52,9 @@ same call writes version 2, which adds NextN K/V and the trunk carry.
 `StageSnapshot` queues that
 copy into a private device image and returns without a host sync.
 `ExportStagedSnapshot` writes that payload from the image after the
-session has moved on. Version 1 is the autoregressive image; version 2
+session has moved on; the server's cache entries copy it on their own thread,
+so a request does not wait for it. One released image buffer is kept and
+reused by the next stage. Version 1 is the autoregressive image; version 2
 is the MTP image. `RestoreSnapshot` loads a host payload into a fresh or
 already used session. `RestoreStagedSnapshot` loads the device image and
 skips KV when the destination still holds that prefix. `SnapshotPayloadBytes`
