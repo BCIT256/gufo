@@ -1218,3 +1218,16 @@ extra drafted position added about 6 ms. The remaining ~52 ms is the
 2-token verify. Past the first draft, acceptance on these prompts was
 about zero, so the verify launch dominates. A faster draft does not
 close that gap. Prompt-lookup drafts were not started.
+
+## Fused routed gate and up on decode rows
+
+Retained. Decode and verification rows (one to eight tokens) issued two routed
+products, gate and up, each quantising the same input, then a SwiGLU launch:
+five dispatches per layer. `qfn_mmq_moe_gated_vec` does the three in two. Bits
+are unchanged; timings are in BENCHMARKS.md and the comparison in QUALITY.md.
+
+The stage breakdown in BENCHMARKS.md put about 19 µs of fixed cost on each of
+the 510 products inside the layers. Removing 40 products and 40 SwiGLU launches
+predicted about 0.9 ms per step. The bench step fell by 0.4 to 0.7 ms and
+production decode gained 1.0 to 2.4%, so regrouping recovers roughly half of
+what that fit predicts.

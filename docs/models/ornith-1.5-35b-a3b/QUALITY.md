@@ -738,3 +738,87 @@ qualification. An advisory comparison with `run.compare` at the runner's 5% and
 margin in the two build pairs and 8 and 39 in the same-build controls, and no
 flagged request repeated between the build pairs. The second candidate run was 5
 to 12% slower in prefill than the first, a path this change does not touch.
+
+## Fused routed gate and up on decode rows
+
+Decode and verification rows read the routed gate and up weights in one launch
+that also applies SwiGLU (`qfn_mmq_moe_gated_vec`). Prefill is unchanged.
+
+1. A temporary dump in `tools/ornith15/bench.cpp` (not kept) wrote full logits
+   for the committed source and the fused source: the prefill row of a 261-token
+   prompt, 40 teacher-forced decode steps, 28 chained NextN draft rows, and
+   verification rows at every width from one to eight, twice. All 141 rows are
+   byte-identical (same SHA-256). The NextN block's Q8_0 experts are covered by
+   the draft rows; the trunk's Q6_K, Q5_K and IQ4_XS experts by every step.
+2. Greedy served output and draft counts are identical to `c23bb247` on every
+   request of the timing runs (72 request pairs).
+3. Gates: `ornith15` GPU suites 13/13 on the oracle; held-out `gpu_decode` and
+   `gpu_mtp` 2/2 with no skips; format 853 files.
+
+4. Host PR suite 101/101.
+5. Seeded sampling, the five `ornith15-functional-v1` tasks at the frozen seed
+   and seeds 1000 to 1009 at card sampling, with the GPU otherwise idle: all 55
+   jobs identical to `c23bb247` in content, reasoning, tool calls and draft
+   counts. A first run that shared the GPU with another process differed on 2
+   of 77 jobs; see the next section for why that is not this change.
+
+Not run for this change: the upstream functional suites.
+
+## Reproducibility under GPU load
+
+Found while checking the change above; it predates it. Seeded output and decode
+logits are reproducible only while no other process is using the GPU.
+
+- Server: the same production binary (`0c4af21`) run as two servers on the same
+  55 seeded jobs, while a third process ran decode on the GPU, differed on 8
+  jobs, including a cold first request. Cache hits and cached token counts were
+  the same on both servers for 7 of the 8. With the GPU idle, two builds agreed
+  on all 55.
+- Session, no server and no MTP: a temporary mode in `tools/ornith15/bench.cpp`
+  prefills a real session's tokens to a depth and then decodes 1,024 or 2,048
+  tokens teacher-forced. Three runs alone gave identical output. Of 18 runs made
+  two at a time, 6 differed from that output. Every difference starts at some
+  decode step and persists for the rest of that span; prefill rows, including a
+  cold prefill against an incremental one, were identical in every run.
+- The differences are small: later rows' KL against the prefill path moves in
+  the third or fourth decimal. They are not a wrong token or position.
+- Not the decode graph: the variation remained with a stream synchronise before
+  each graph launch (1 of 6 runs) and with graph replay off (2 of 6).
+
+Cause not found. A result that depends on timing inside one stream points at a
+kernel whose arithmetic order depends on wave scheduling, which is an inference.
+Greedy text was identical in every loaded timing run so far, but those runs were
+not designed to test this.
+
+## Long-session numerical check
+
+2026-11-16, a real `ornith-workflow-v3` Gufo session transcript rendered as
+ChatML (36,751 tokens; not the byte-exact prompt Pi sent), GPU otherwise idle.
+
+Against llama.cpp `68d9053a` on the CPU, 256 positions after 512 and after
+16,384 tokens of context. llama.cpp decodes the context in 512-token batches,
+then the window as one batch and again one token per call. Gufo prefills the
+context, then produces the window by prefill and by decode steps. Token ids
+match. The M1 rule is applied per window.
+
+| Context | llama.cpp batch vs sequential | Gufo prefill vs llama batch | Gufo decode vs llama batch |
+| --- | --- | --- | --- |
+| 512 | mean KL 0.366, max 4.13 | mean 0.488 (ratio 1.33), max 5.51 | mean 0.494 (ratio 1.35), max 5.04 |
+| 16,384 | mean KL 0.352, max 11.26 | mean 0.413 (ratio 1.18), max 11.05 | mean 0.382 (ratio 1.09), max 7.54 |
+
+Both windows pass: the mean ratio limit is 2 and the position limits are 12.4
+and 33.8. The ratio at 16,384 tokens is lower than at 512. Top-1 differences
+from llama.cpp's batch rows: llama.cpp sequential 89 and 63, Gufo decode 100 and
+57.
+
+Within Gufo, at 128, 2,048, 8,192, 16,384 and 24,576 tokens, decode steps
+against the prefill path over the next 2,048 tokens (every one of the first 256,
+then every 64th): a prefill continued from a restored frontier is bit-identical
+to a cold prefill at every depth. Mean KL in the 64 to 255 window is 0.53, 0.32,
+0.08, 0.08, 0.11, so it does not grow with depth. After 2,047 decode steps the
+last row's KL against a cold prefill is 0.0004, 0.003, 0.93, 0.017, 0.0008. This
+first run shared the GPU with another process, so individual decode rows may
+carry the variation described above.
+
+Not covered: state built by thousands of decode steps compared with llama.cpp,
+the server's cached path at depth, sampled drafting, and more than one session.

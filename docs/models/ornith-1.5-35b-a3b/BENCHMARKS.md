@@ -1047,3 +1047,77 @@ is not known more closely than that range.
 `tools/ornith15/bench.cpp` and `kMtpRelativeCost` still describe a round as one
 verification plus its drafts and leave out the trailing step. The bench has not
 been rerun on ROCm 10.1.
+
+## Draft round and decode step breakdown
+
+2026-11-16, gfx1151, ROCm 10.1.0, AC power, `balanced` platform profile.
+Diagnostics with uncommitted timers on `c23bb247`; not a retained speed result.
+
+Draft round, production build with host timers around each phase of `DecodeMtp`,
+36 requests of 256 new tokens on four prompts, cache and thinking off. The timers
+cover 99.6% of `decode_ms`. Greedy shares: verification 70.4%, plain decode steps
+18.7%, draft 7.0%, trailing NextN row 1.6%, draft token pick 0.8%, finite scan
+and copy 0.4%, logits upload on a reject 0.4%, sampling 0.3%. Card sampling is
+within 0.5 points of each.
+
+| Round | Rounds | ms per round | Tokens |
+| --- | ---: | ---: | ---: |
+| One draft, accepted | 1,077 | 35.03 | 2 |
+| One draft, rejected | 243 | 34.85 | 1 |
+| Plain decode step | 465 | 25.53 | 1 |
+| Two drafts, not all accepted | 90 | 45.13 | 1.67 |
+
+`tools/ornith15/bench.cpp` on ROCm 10.1 (`gpu-test` build), median ms at 261 and
+2,052 tokens: step 25.30 and 25.82, draft 2.75 and 2.78, verification of one to
+four tokens 24.55, 31.38, 38.81, 45.65 and 24.85, 31.37, 38.37, 45.49. The
+server's two-token verification is 30.5 ms.
+
+Decode step. One step reads 2,339 MB of weights: projections 1,057, routed
+experts 647, output head 417, shared expert 134, router 84. At 25.56 ms that is
+92 GB/s. `tools/bench/gfx1151_peak.hip` reads 233 GB/s. A trivial kernel launch
+costs 2.4 to 3.2 µs. Stage times below come from a stream synchronise after each
+stage with graph replay bypassed, each corrected by 9.39 µs per synchronise (the
+value that makes the stages sum to the untimed step), so they are approximate.
+
+| Stage | ms | Weights MB | Calls | GB/s |
+| --- | ---: | ---: | ---: | ---: |
+| Linear-layer input projections | 4.95 | 622 | 120 | 126 |
+| Routed expert gate and up | 3.52 | 431 | 80 | 122 |
+| Shared expert | 2.62 | 134 | 160 | 51 |
+| Norms and residual adds | 2.23 | | | |
+| Routed expert down | 1.89 | 216 | 40 | 114 |
+| Output head | 1.86 | 417 | 1 | 225 |
+| Linear-layer output projection | 1.54 | 206 | 30 | 134 |
+| DeltaNet recurrence | 1.50 | | | |
+| Router and top-k | 1.45 | 84 | 40 | 58 |
+| Attention over the context | 1.22 | | | |
+| Attention input projections | 1.20 | 159 | 30 | 132 |
+| Attention output projection | 1.07 | 71 | 10 | 66 |
+| Expert mixing | 0.50 | | | |
+
+The 510 products inside the layers take 18.24 ms for 1,923 MB. At the head's
+rate they would take 8.57 ms; the 9.67 ms difference is about 19 µs per call.
+That is a fit across stages, not a direct measurement.
+
+## Fused routed gate and up on decode rows
+
+2026-11-16, gfx1151, ROCm 10.1.0, AC power, `balanced` platform profile logged.
+Production builds of `c23bb247` and of the same tree with the fused call, both
+servers resident, requests alternated in ABBA order: greedy, thinking off, prefix
+cache off, 256 new tokens, default drafting and lookup. Three launch pairs of
+three cycles each, started baseline first, fused first, baseline first. Text and
+draft counts were identical on every request. Median tok/s, baseline then fused,
+with the median per-cycle change.
+
+| Prompt | Pair 1 | Pair 2 | Pair 3 |
+| --- | --- | --- | --- |
+| Code, 262 tokens | 50.40, 51.03, +1.1% | 50.40, 51.07, +1.3% | 50.30, 50.81, +1.1% |
+| Code, 2,052 tokens | 51.75, 51.95, +1.0% | 51.64, 52.27, +1.1% | 51.51, 51.84, +1.0% |
+| Write a module | 50.41, 51.13, +1.5% | 50.79, 51.11, +0.7% | 50.50, 51.06, +1.1% |
+| Prose | 39.46, 40.48, +2.4% | 39.96, 40.53, +1.3% | 39.62, 40.51, +2.2% |
+
+The fused build was faster on 35 of 36 prompt cycles. First token is unchanged.
+`tools/ornith15/bench.cpp` (`gpu-test` build), two runs each way, median ms at
+261 and 2,052 tokens: step 24.97, 25.06 to 24.54, 24.05 and 26.15, 25.97 to
+25.50, 25.62; two-token verification at 2,052 tokens 30.81, 30.96 to 29.98,
+30.19.
