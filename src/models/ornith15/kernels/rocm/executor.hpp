@@ -25,6 +25,8 @@ struct StagedSnapshot {
   std::uint64_t lineage = 0;
   std::size_t bytes = 0;
   void* device = nullptr;
+  /// Size of the device buffer, which may exceed `bytes`: buffers are recycled.
+  std::size_t capacity = 0;
   hipEvent_t ready = nullptr;
   alignas(64) std::uint8_t header_bytes[64]{};
 

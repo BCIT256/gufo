@@ -3315,18 +3315,13 @@ public:
       throw std::runtime_error("Ornith session reset failed");
     std::string error;
     std::vector<std::uint8_t> payload;
-    // The capture worker exports the frozen image. SaveSnapshot would read
-    // the live session, which may already be prefilling the suffix.
+    // The frozen image is copied to the host in the background, as for an
+    // in-pass checkpoint, so neither the first token nor the next decode
+    // step waits for a copy that grows with the context. SaveSnapshot would
+    // read the live session, which may already be prefilling the suffix.
     if (auto image = ornith.take_staged()) {
-      const auto position = image->position;
-      if (!ornith.session().ExportStagedSnapshot(image, &payload, &error) ||
-          payload.empty()) {
-        throw std::runtime_error("Ornith staged snapshot failed: " + error);
-      }
-      // The session keeps the image as its rewind frontier; the cache
-      // entry holds the host payload only.
-      return std::make_unique<Ornith15TextRunnerSnapshot>(
-          model_, std::move(payload), position);
+      return std::make_unique<Ornith15TextRunnerSnapshot>(model_,
+                                                          std::move(image));
     }
     if (!ornith.session().SaveSnapshot(&payload, &error) ||
         payload.size() != ornith.session().SnapshotPayloadBytes()) {

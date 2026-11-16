@@ -125,6 +125,58 @@ std::uint64_t NextLineage() {
   return next.fetch_add(1, std::memory_order_relaxed);
 }
 
+// Device buffers for staged images. A fresh allocation of a few hundred
+// megabytes costs about three times the copy that fills it, and every cached
+// turn stages several images, so one released buffer is kept for the next
+// stage. Sizes are rounded up so that a growing conversation reuses it.
+constexpr std::size_t kImageGranule = std::size_t{64} << 20;
+
+struct SpareImage {
+  std::mutex mutex;
+  void* device = nullptr;
+  std::size_t capacity = 0;
+};
+
+SpareImage& Spare() {
+  // Never destroyed: images can outlive every session, and the HIP runtime
+  // may be gone before static destructors run.
+  static auto* spare = new SpareImage;
+  return *spare;
+}
+
+hipError_t AcquireImage(std::size_t bytes, void** device,
+                        std::size_t* capacity) {
+  auto& spare = Spare();
+  void* stale = nullptr;
+  {
+    const std::lock_guard lock(spare.mutex);
+    if (spare.device != nullptr && spare.capacity >= bytes) {
+      *device = std::exchange(spare.device, nullptr);
+      *capacity = std::exchange(spare.capacity, 0);
+      return hipSuccess;
+    }
+    stale = std::exchange(spare.device, nullptr);
+    spare.capacity = 0;
+  }
+  if (stale != nullptr)
+    (void)hipFree(stale);
+  *capacity = (bytes + kImageGranule - 1) / kImageGranule * kImageGranule;
+  return hipMalloc(device, *capacity);
+}
+
+void ReleaseImage(void* device, std::size_t capacity) {
+  auto& spare = Spare();
+  {
+    const std::lock_guard lock(spare.mutex);
+    if (spare.capacity < capacity) {
+      std::swap(spare.device, device);
+      spare.capacity = capacity;
+    }
+  }
+  if (device != nullptr)
+    (void)hipFree(device);
+}
+
 }  // namespace
 
 StagedSnapshot::~StagedSnapshot() {
@@ -134,7 +186,7 @@ StagedSnapshot::~StagedSnapshot() {
     ready = nullptr;
   }
   if (device != nullptr) {
-    (void)hipFree(device);
+    ReleaseImage(device, capacity);
     device = nullptr;
   }
 }
@@ -998,7 +1050,8 @@ bool Session::PrefillThrough(std::span<const std::int32_t> tokens,
   }
   // The image is optional: without device memory for it, prefill the same
   // tokens and report no checkpoint.
-  if (hipMalloc(&image->device, image->bytes) != hipSuccess) {
+  if (AcquireImage(image->bytes, &image->device, &image->capacity) !=
+      hipSuccess) {
     (void)hipGetLastError();
     image->device = nullptr;
     staged->reset();
@@ -1192,7 +1245,8 @@ std::shared_ptr<StagedSnapshot> Session::StageSnapshot(std::string* error) {
   staged->bytes = PayloadBytes(header);
   std::memcpy(staged->header_bytes, &header, sizeof(header));
   try {
-    Check(hipMalloc(&staged->device, staged->bytes), "snapshot image");
+    Check(AcquireImage(staged->bytes, &staged->device, &staged->capacity),
+          "snapshot image");
     Check(hipEventCreateWithFlags(&staged->ready, hipEventDisableTiming),
           "snapshot event");
     Check(hipMemcpyAsync(staged->device, staged->header_bytes, sizeof(header),
